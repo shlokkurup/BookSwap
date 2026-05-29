@@ -1,0 +1,1943 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>BookSwap — Student Book Marketplace</title>
+<link href="https://fonts.googleapis.com/css2?family=DM+Serif+Display:ital@0;1&family=DM+Sans:wght@300;400;500;600&display=swap" rel="stylesheet"/>
+<script src="https://cdn.jsdelivr.net/npm/@emailjs/browser@4/dist/email.min.js"></script>
+<script>emailjs.init('DabjfC9LRnEvyjHfL');</script>
+<!-- Firebase -->
+<script type="module">
+  import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
+  import { getAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, onAuthStateChanged, updateProfile } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
+  import { getDatabase, ref, set, push, get, onValue, remove } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-database.js";
+
+  const firebaseConfig = {
+    apiKey: "AIzaSyDjfEltIQ6VPBuKf83b7HL-CIBJypKou0o",
+    authDomain: "bookswap-2b6de.firebaseapp.com",
+    databaseURL: "https://bookswap-2b6de-default-rtdb.firebaseio.com",
+    projectId: "bookswap-2b6de",
+    storageBucket: "bookswap-2b6de.firebasestorage.app",
+    messagingSenderId: "392592476153",
+    appId: "1:392592476153:web:77875e49a46b1a0d9edf28"
+  };
+
+  const app = initializeApp(firebaseConfig);
+  const auth = getAuth(app);
+  const db = getDatabase(app);
+
+  // Expose to global scope so existing functions can use them
+  window._fbAuth = auth;
+  window._fbDb = db;
+  window._fbRef = ref;
+  window._fbSet = set;
+  window._fbPush = push;
+  window._fbGet = get;
+  window._fbOnValue = onValue;
+  window._fbRemove = remove;
+  window._fbCreateUser = createUserWithEmailAndPassword;
+  window._fbSignIn = signInWithEmailAndPassword;
+  window._fbSignOut = signOut;
+  window._fbUpdateProfile = updateProfile;
+  window._fbOnAuthStateChanged = onAuthStateChanged;
+  window._firebaseReady = true;
+
+  // Listen for auth state changes
+  onAuthStateChanged(auth, (user) => {
+    if (user) {
+      window.currentUser = { name: user.displayName || user.email.split('@')[0], email: user.email, uid: user.uid };
+      renderNav();
+      loadBooksFromDB();
+      loadOrdersFromDB();
+      loadConversations();
+      if (document.querySelector('#page-login.active')) showPage('home');
+    } else {
+      window.currentUser = null;
+      renderNav();
+      showPage('login');
+    }
+  });
+
+  // Load books from Firebase
+  window.loadBooksFromDB = function() {
+    const booksRef = ref(db, 'books');
+    onValue(booksRef, (snapshot) => {
+      const data = snapshot.val();
+      if (data) {
+        window.books = Object.entries(data).map(([id, b]) => ({ ...b, firebaseId: id }));
+        window.books.sort((a, b) => b.id - a.id);
+        renderCards(window.books);
+        if (document.querySelector('#page-browse.active')) filterBooks();
+      } else {
+        // DB is empty — seed default books (they'll trigger onValue again once pushed)
+        window.books = [];
+        renderCards([]);
+        seedDefaultBooks();
+      }
+    });
+  };
+
+  // Seed default books into Firebase on first run
+  window.seedDefaultBooks = async function() {
+    const booksRef = ref(db, 'books');
+    const defaultBooks = window.seedBooks || [];
+    for (const b of defaultBooks) {
+      await push(booksRef, b);
+    }
+  };
+
+  // Load orders for current user
+  window.loadOrdersFromDB = function() {
+    if (!window.currentUser) return;
+    const ordersRef = ref(db, 'orders/' + window.currentUser.uid);
+    onValue(ordersRef, (snapshot) => {
+      const data = snapshot.val();
+      if (data) {
+        window.orders = Object.entries(data).map(([id, o]) => ({ ...o, firebaseId: id }));
+        window.orders.sort((a, b) => b.date - a.date);
+      } else {
+        window.orders = [];
+      }
+      if (document.querySelector('#page-orders.active')) renderOrders();
+    });
+  };
+
+  // Override doSignUp to use Firebase Auth
+  window.doSignUp = async function() {
+    const name = document.getElementById('signup-name').value.trim();
+    const email = document.getElementById('signup-email').value.trim().toLowerCase();
+    const pass = document.getElementById('signup-password').value;
+    const errEl = document.getElementById('signup-error');
+    errEl.style.display = 'none';
+    if (!name || !email || !pass) { errEl.textContent = 'Please fill in all fields.'; errEl.style.display = 'block'; return; }
+    if (!email.includes('@')) { errEl.textContent = 'Please enter a valid email address.'; errEl.style.display = 'block'; return; }
+    if (pass.length < 6) { errEl.textContent = 'Password must be at least 6 characters.'; errEl.style.display = 'block'; return; }
+    try {
+      const cred = await createUserWithEmailAndPassword(auth, email, pass);
+      await updateProfile(cred.user, { displayName: name });
+      // Save user profile to DB
+      await set(ref(db, 'users/' + cred.user.uid), { name, email });
+      showToast('Welcome, ' + name.split(' ')[0] + '! 👋');
+    } catch (e) {
+      errEl.textContent = e.code === 'auth/email-already-in-use' ? 'Account already exists. Please sign in.' : e.message;
+      errEl.style.display = 'block';
+    }
+  };
+
+  // Override doSignIn to use Firebase Auth
+  window.doSignIn = async function() {
+    const email = document.getElementById('signin-email').value.trim().toLowerCase();
+    const pass = document.getElementById('signin-password').value;
+    const errEl = document.getElementById('signin-error');
+    errEl.style.display = 'none';
+    if (!email || !pass) { errEl.textContent = 'Please fill in all fields.'; errEl.style.display = 'block'; return; }
+    try {
+      await signInWithEmailAndPassword(auth, email, pass);
+    } catch (e) {
+      errEl.textContent = e.code === 'auth/user-not-found' || e.code === 'auth/wrong-password' || e.code === 'auth/invalid-credential'
+        ? 'Incorrect email or password.' : e.message;
+      errEl.style.display = 'block';
+    }
+  };
+
+  // Override doLogout
+  window.doLogout = async function() {
+    await signOut(auth);
+    window.cart = [];
+    window.orders = [];
+    closeProfileDropdown();
+    updateCartBadge();
+  };
+
+  // ---- CHAT ----
+  window._activeChatId = null;
+  window._activeChatUnsub = null;
+
+  window.openChatWithSeller = function(sellerUid, sellerName, bookTitle, bookEmoji) {
+    if (!window.currentUser) { showPage('login'); return; }
+    if (sellerUid === window.currentUser.uid) { showToast("That's your own listing!"); return; }
+
+    // Create consistent chat ID from both UIDs
+    const ids = [window.currentUser.uid, sellerUid].sort();
+    const chatId = ids[0] + '_' + ids[1];
+    window._activeChatId = chatId;
+
+    // Save chat metadata for both users
+    const chatMeta = {
+      participants: { [window.currentUser.uid]: window.currentUser.name, [sellerUid]: sellerName },
+      bookTitle: bookTitle,
+      bookEmoji: bookEmoji,
+      updatedAt: Date.now()
+    };
+    set(ref(db, 'chats/' + chatId + '/meta'), chatMeta);
+    set(ref(db, 'userChats/' + window.currentUser.uid + '/' + chatId), { otherUid: sellerUid, otherName: sellerName, bookTitle, bookEmoji, updatedAt: Date.now() });
+    set(ref(db, 'userChats/' + sellerUid + '/' + chatId), { otherUid: window.currentUser.uid, otherName: window.currentUser.name, bookTitle, bookEmoji, updatedAt: Date.now() });
+
+    // Open chat page
+    document.getElementById('chat-page-name').textContent = sellerName;
+    document.getElementById('chat-page-book').textContent = bookEmoji + ' ' + bookTitle;
+    document.getElementById('chat-page-avatar').textContent = sellerName.charAt(0).toUpperCase();
+    document.getElementById('chat-page-messages').innerHTML = '';
+
+    // Unsubscribe previous listener
+    if (window._activeChatUnsub) window._activeChatUnsub();
+
+    // Listen for messages in real time
+    const msgsRef = ref(db, 'chats/' + chatId + '/messages');
+    window._activeChatUnsub = onValue(msgsRef, (snap) => {
+      const data = snap.val();
+      const container = document.getElementById('chat-page-messages');
+      if (!data) { container.innerHTML = `<div style="text-align:center;color:var(--muted);margin-top:2rem;font-size:0.9rem;">Say hi to start the conversation! 👋</div>`; return; }
+      const messages = Object.values(data).sort((a, b) => a.timestamp - b.timestamp);
+      let lastDate = '';
+      container.innerHTML = messages.map(m => {
+        const isMe = m.senderUid === window.currentUser.uid;
+        const d = new Date(m.timestamp);
+        const dateStr = d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
+        const timeStr = d.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
+        let divider = '';
+        if (dateStr !== lastDate) { divider = `<div class="chat-date-divider">${dateStr}</div>`; lastDate = dateStr; }
+        return `${divider}<div class="msg ${isMe ? 'me' : 'them'}">${m.text}</div><div class="chat-msg-time ${isMe ? '' : 'them'}">${timeStr}</div>`;
+      }).join('');
+      container.scrollTop = container.scrollHeight;
+    });
+
+    closeModal();
+    showPage('chat');
+  };
+
+  window.sendChatMessage = function() {
+    const input = document.getElementById('chat-page-input');
+    const text = input.value.trim();
+    if (!text || !window._activeChatId) return;
+    const msgsRef = ref(db, 'chats/' + window._activeChatId + '/messages');
+    push(msgsRef, {
+      text,
+      senderUid: window.currentUser.uid,
+      senderName: window.currentUser.name,
+      timestamp: Date.now()
+    });
+    // Update last message preview
+    set(ref(db, 'chats/' + window._activeChatId + '/meta/lastMessage'), text);
+    set(ref(db, 'chats/' + window._activeChatId + '/meta/updatedAt'), Date.now());
+    input.value = '';
+  };
+
+  window.loadConversations = function() {
+    if (!window.currentUser) return;
+    const userChatsRef = ref(db, 'userChats/' + window.currentUser.uid);
+    onValue(userChatsRef, (snap) => {
+      const data = snap.val();
+      const list = document.getElementById('conversation-list');
+      const empty = document.getElementById('messages-empty');
+      if (!data) { empty.style.display = 'block'; list.innerHTML = ''; return; }
+      empty.style.display = 'none';
+      const convos = Object.entries(data).sort((a, b) => b[1].updatedAt - a[1].updatedAt);
+
+      // For each convo, also listen for last message
+      list.innerHTML = convos.map(([chatId, c]) => `
+        <div class="conversation-item" onclick="reopenChat('${chatId}', '${c.otherUid}', '${c.otherName}', '${c.bookTitle}', '${c.bookEmoji}')">
+          <div class="conversation-avatar">${c.otherName.charAt(0).toUpperCase()}</div>
+          <div class="conversation-info">
+            <div class="conversation-name">${c.otherName}</div>
+            <div class="conversation-book">${c.bookEmoji} ${c.bookTitle}</div>
+          </div>
+          <div class="conversation-time">${new Date(c.updatedAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}</div>
+        </div>
+      `).join('');
+    });
+  };
+
+  window.reopenChat = function(chatId, otherUid, otherName, bookTitle, bookEmoji) {
+    window._activeChatId = chatId;
+    document.getElementById('chat-page-name').textContent = otherName;
+    document.getElementById('chat-page-book').textContent = bookEmoji + ' ' + bookTitle;
+    document.getElementById('chat-page-avatar').textContent = otherName.charAt(0).toUpperCase();
+    document.getElementById('chat-page-messages').innerHTML = '';
+    if (window._activeChatUnsub) window._activeChatUnsub();
+    const msgsRef = ref(db, 'chats/' + chatId + '/messages');
+    window._activeChatUnsub = onValue(msgsRef, (snap) => {
+      const data = snap.val();
+      const container = document.getElementById('chat-page-messages');
+      if (!data) { container.innerHTML = `<div style="text-align:center;color:var(--muted);margin-top:2rem;font-size:0.9rem;">No messages yet.</div>`; return; }
+      const messages = Object.values(data).sort((a, b) => a.timestamp - b.timestamp);
+      let lastDate = '';
+      container.innerHTML = messages.map(m => {
+        const isMe = m.senderUid === window.currentUser.uid;
+        const d = new Date(m.timestamp);
+        const dateStr = d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
+        const timeStr = d.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
+        let divider = '';
+        if (dateStr !== lastDate) { divider = `<div class="chat-date-divider">${dateStr}</div>`; lastDate = dateStr; }
+        return `${divider}<div class="msg ${isMe ? 'me' : 'them'}">${m.text}</div><div class="chat-msg-time ${isMe ? '' : 'them'}">${timeStr}</div>`;
+      }).join('');
+      container.scrollTop = container.scrollHeight;
+    });
+    showPage('chat');
+  };
+
+  window.submitBook = async function() {
+    const title = document.getElementById('p-title').value.trim();
+    const author = document.getElementById('p-author').value.trim();
+    const price = parseInt(document.getElementById('p-price').value) || 0;
+    const dept = document.getElementById('p-dept').value;
+    const cond = document.getElementById('p-cond').value;
+    const desc = document.getElementById('p-desc').value.trim();
+    if (!title || !author || !price) { showToast('Please fill in all required fields.'); return; }
+    const seller = window.currentUser ? window.currentUser.name : 'Anonymous';
+    const emojis = ['📗','📘','📕','📙','📒','📚'];
+    const newBook = {
+      id: Date.now(), title, author, dept, price, cond, seller,
+      desc: desc || 'No additional notes.',
+      emoji: emojis[Math.floor(Math.random() * emojis.length)],
+      sellerUid: window.currentUser ? window.currentUser.uid : '',
+      image: window._uploadedBookImage || null
+    };
+    try {
+      await push(ref(db, 'books'), newBook);
+      document.getElementById('post-success').style.display = 'block';
+      ['p-title','p-author','p-price','p-desc'].forEach(id => document.getElementById(id).value = '');
+      document.getElementById('upload-label').textContent = 'Click to upload a photo of your book';
+      document.getElementById('upload-preview').style.display = 'none';
+      document.getElementById('upload-preview').src = '';
+      window._uploadedBookImage = null;
+      setTimeout(() => { document.getElementById('post-success').style.display = 'none'; showPage('browse'); }, 2000);
+    } catch (e) {
+      showToast('Error saving book. Please try again.');
+    }
+  };
+
+  // Override placeOrder to save to Firebase
+  window.placeOrder = async function() {
+    if (!window.cart || window.cart.length === 0) { showToast('Your cart is empty!'); return; }
+    const phone = document.getElementById('co-phone').value.trim();
+    if (!phone) { showToast('Please enter your phone number.'); return; }
+    if (window.checkoutPickup === 'deliver' && !document.getElementById('co-address').value.trim()) {
+      showToast('Please enter a delivery address.'); return;
+    }
+    const orderId = genOrderId();
+    const total = window.cart.reduce((s, b) => s + b.price, 0);
+    const address = document.getElementById('co-address').value.trim();
+    const time = document.getElementById('co-time').value;
+
+    const newOrder = {
+      id: orderId,
+      date: Date.now(),
+      items: [...window.cart],
+      total,
+      pickup: window.checkoutPickup,
+      address,
+      phone,
+      time,
+      userName: window.currentUser ? window.currentUser.name : 'Student',
+      userEmail: window.currentUser ? window.currentUser.email : ''
+    };
+
+    // Save order to Firebase
+    try {
+      await push(ref(db, 'orders/' + window.currentUser.uid), newOrder);
+    } catch(e) {
+      console.warn('Could not save order to DB:', e);
+    }
+
+    // Delete purchased books from Firebase so they no longer appear in browse
+    for (const book of window.cart) {
+      if (book.firebaseId) {
+        try {
+          await remove(ref(db, 'books/' + book.firebaseId));
+        } catch(e) {
+          console.warn('Could not remove book:', book.title, e);
+        }
+      }
+    }
+
+    window.orders.unshift(newOrder);
+
+    // Build confirmation page
+    document.getElementById('order-id-text').textContent = orderId;
+    const summaryEl = document.getElementById('order-items-summary');
+    summaryEl.innerHTML = `
+      <h4>Items Ordered</h4>
+      ${window.cart.map(b => `
+        <div class="order-book-row">
+          <span class="order-book-name">${b.emoji} ${b.title}</span>
+          <span class="order-book-price">₹${b.price}</span>
+        </div>
+      `).join('')}
+      <div class="order-total-row">
+        <span>Total Paid</span>
+        <span class="order-total-amount">₹${total}</span>
+      </div>
+    `;
+
+    const existingStatus = document.getElementById('order-email-status-wrap');
+    if (existingStatus) existingStatus.remove();
+    const statusWrap = document.createElement('div');
+    statusWrap.id = 'order-email-status-wrap';
+    statusWrap.style.marginBottom = '1.5rem';
+    statusWrap.innerHTML = `<div class="email-status sending" id="email-status-${orderId}">📧 Sending confirmation email…</div>`;
+    summaryEl.after(statusWrap);
+
+    window.cart = [];
+    updateCartBadge();
+    showPage('order');
+    setTimeout(() => sendOrderConfirmationEmail(newOrder), 800);
+  };
+</script>
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+  :root {
+    --bg: #f7f4ef;
+    --surface: #ffffff;
+    --border: #e4ddd3;
+    --text: #1a1714;
+    --muted: #8a8078;
+    --accent: #c8553d;
+    --accent-light: #f5e8e5;
+    --green: #3a7d44;
+    --green-light: #e6f2e8;
+    --tag-bg: #ede9e3;
+    --shadow: 0 2px 12px rgba(0,0,0,0.07);
+    --shadow-hover: 0 6px 24px rgba(0,0,0,0.13);
+  }
+
+  body {
+    font-family: 'DM Sans', sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    min-height: 100vh;
+    font-size: 15px;
+  }
+
+  /* NAV */
+  nav {
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    padding: 0 2rem;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    height: 60px;
+    position: sticky;
+    top: 0;
+    z-index: 100;
+  }
+  .logo {
+    font-family: 'DM Serif Display', serif;
+    font-size: 1.5rem;
+    color: var(--text);
+    letter-spacing: -0.5px;
+    cursor: pointer;
+  }
+  .logo span { color: var(--accent); }
+  .nav-links { display: flex; gap: 0.5rem; align-items: center; }
+  .nav-btn {
+    border: none; cursor: pointer; border-radius: 8px;
+    font-family: 'DM Sans', sans-serif; font-size: 0.875rem; font-weight: 500;
+    padding: 0.5rem 1rem; transition: all 0.18s;
+  }
+  .nav-btn.ghost { background: transparent; color: var(--muted); }
+  .nav-btn.ghost:hover { background: var(--tag-bg); color: var(--text); }
+  .nav-btn.primary { background: var(--accent); color: white; }
+  .nav-btn.primary:hover { background: #b04830; }
+
+  /* CART BUTTON */
+  .cart-btn {
+    position: relative;
+    background: var(--tag-bg);
+    border: 1.5px solid var(--border);
+    border-radius: 8px;
+    padding: 0.45rem 0.85rem;
+    font-size: 0.9rem;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    transition: all 0.18s;
+    font-family: 'DM Sans', sans-serif;
+    font-weight: 500;
+    color: var(--text);
+  }
+  .cart-btn:hover { border-color: var(--accent); background: var(--accent-light); }
+  .cart-badge {
+    background: var(--accent); color: white;
+    border-radius: 50%; width: 18px; height: 18px;
+    font-size: 0.65rem; font-weight: 700;
+    display: none; align-items: center; justify-content: center;
+    position: absolute; top: -6px; right: -6px;
+  }
+  .cart-badge.visible { display: flex; }
+
+  /* USER NAV */
+  .user-chip {
+    display: flex; align-items: center; gap: 0.5rem;
+    background: var(--tag-bg); border: 1.5px solid var(--border);
+    border-radius: 8px; padding: 0.35rem 0.75rem;
+    font-size: 0.82rem; font-weight: 500; color: var(--text);
+    cursor: pointer; transition: all 0.18s;
+  }
+  .user-chip:hover { border-color: var(--accent); background: var(--accent-light); }
+  .user-chip-avatar {
+    width: 24px; height: 24px; border-radius: 50%; background: var(--accent);
+    color: white; font-size: 0.7rem; font-weight: 700;
+    display: flex; align-items: center; justify-content: center;
+  }
+
+  /* PROFILE DROPDOWN */
+  .profile-wrap { position: relative; }
+  .profile-dropdown {
+    display: none;
+    position: absolute; top: calc(100% + 8px); right: 0;
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 12px; box-shadow: var(--shadow-hover);
+    min-width: 200px; overflow: hidden; z-index: 300;
+    animation: fadeUp 0.18s ease;
+  }
+  .profile-dropdown.open { display: block; }
+  .profile-dropdown-header {
+    padding: 1rem 1rem 0.75rem;
+    border-bottom: 1px solid var(--border);
+  }
+  .profile-dropdown-name { font-weight: 600; font-size: 0.9rem; }
+  .profile-dropdown-email { font-size: 0.75rem; color: var(--muted); margin-top: 0.15rem; word-break: break-all; }
+  .profile-dropdown-item {
+    display: flex; align-items: center; gap: 0.6rem;
+    padding: 0.75rem 1rem; font-size: 0.875rem; font-weight: 500;
+    cursor: pointer; transition: background 0.15s; color: var(--text);
+    border: none; background: transparent; width: 100%; text-align: left;
+    font-family: 'DM Sans', sans-serif;
+  }
+  .profile-dropdown-item:hover { background: var(--tag-bg); }
+  .profile-dropdown-item.danger { color: #b91c1c; }
+  .profile-dropdown-item.danger:hover { background: #fdecea; }
+
+  /* PAGES */
+  .page { display: none; animation: fadeUp 0.3s ease; }
+  .page.active { display: block; }
+  @keyframes fadeUp {
+    from { opacity: 0; transform: translateY(12px); }
+    to   { opacity: 1; transform: translateY(0); }
+  }
+
+  /* ====== LOGIN PAGE ====== */
+  .login-wrap {
+    min-height: calc(100vh - 60px);
+    display: flex; align-items: center; justify-content: center;
+    padding: 2rem;
+  }
+  .login-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 20px;
+    padding: 2.5rem;
+    width: 100%;
+    max-width: 420px;
+    box-shadow: var(--shadow);
+    animation: fadeUp 0.3s ease;
+  }
+  .login-logo {
+    font-family: 'DM Serif Display', serif;
+    font-size: 1.8rem; text-align: center; margin-bottom: 0.4rem;
+  }
+  .login-logo span { color: var(--accent); }
+  .login-tagline { text-align: center; color: var(--muted); font-size: 0.88rem; margin-bottom: 2rem; }
+  .login-tabs {
+    display: flex; background: var(--tag-bg); border-radius: 10px; padding: 0.25rem;
+    margin-bottom: 2rem;
+  }
+  .login-tab {
+    flex: 1; padding: 0.55rem; border: none; background: transparent;
+    border-radius: 8px; font-family: 'DM Sans', sans-serif; font-size: 0.875rem;
+    font-weight: 500; cursor: pointer; transition: all 0.18s; color: var(--muted);
+  }
+  .login-tab.active { background: var(--surface); color: var(--text); box-shadow: var(--shadow); }
+  .auth-form { display: none; }
+  .auth-form.active { display: block; }
+  .form-group { margin-bottom: 1.1rem; }
+  .form-group label {
+    display: block; font-size: 0.78rem; font-weight: 600;
+    text-transform: uppercase; letter-spacing: 0.07em;
+    color: var(--muted); margin-bottom: 0.4rem;
+  }
+  .form-group input {
+    width: 100%; padding: 0.75rem 1rem;
+    border: 1.5px solid var(--border); border-radius: 10px;
+    font-family: 'DM Sans', sans-serif; font-size: 0.9rem;
+    background: var(--surface); color: var(--text);
+    outline: none; transition: border 0.18s;
+  }
+  .form-group input:focus { border-color: var(--accent); }
+  .auth-divider { text-align: center; color: var(--muted); font-size: 0.8rem; margin: 1.25rem 0; position: relative; }
+  .auth-divider::before, .auth-divider::after {
+    content: ''; position: absolute; top: 50%; width: 38%; height: 1px; background: var(--border);
+  }
+  .auth-divider::before { left: 0; }
+  .auth-divider::after { right: 0; }
+  .google-btn {
+    width: 100%; padding: 0.75rem; border: 1.5px solid var(--border);
+    border-radius: 10px; background: var(--surface);
+    font-family: 'DM Sans', sans-serif; font-size: 0.875rem; font-weight: 500;
+    cursor: pointer; display: flex; align-items: center; justify-content: center;
+    gap: 0.6rem; transition: all 0.18s; color: var(--text);
+  }
+  .google-btn:hover { border-color: var(--accent); background: var(--accent-light); }
+  .auth-error {
+    display: none; background: #fdecea; color: #b91c1c;
+    border: 1px solid #fca5a5; border-radius: 8px;
+    padding: 0.6rem 0.9rem; font-size: 0.82rem; margin-bottom: 1rem;
+  }
+
+  /* HERO */
+  .hero {
+    padding: 5rem 2rem 3rem;
+    text-align: center;
+    max-width: 680px;
+    margin: 0 auto;
+  }
+  .hero-tag {
+    display: inline-block; background: var(--accent-light); color: var(--accent);
+    font-size: 0.75rem; font-weight: 600; letter-spacing: 0.08em;
+    text-transform: uppercase; padding: 0.3rem 0.8rem; border-radius: 20px;
+    margin-bottom: 1.2rem;
+  }
+  .hero h1 {
+    font-family: 'DM Serif Display', serif; font-size: clamp(2.2rem, 5vw, 3.2rem);
+    line-height: 1.1; letter-spacing: -1px; margin-bottom: 1rem;
+  }
+  .hero h1 em { font-style: italic; color: var(--accent); }
+  .hero p { color: var(--muted); line-height: 1.7; font-size: 1.05rem; margin-bottom: 2rem; }
+  .hero-actions { display: flex; gap: 0.75rem; justify-content: center; flex-wrap: wrap; }
+  .btn {
+    padding: 0.75rem 1.75rem; border-radius: 10px; border: none;
+    font-family: 'DM Sans', sans-serif; font-size: 0.9rem; font-weight: 600;
+    cursor: pointer; transition: all 0.18s;
+  }
+  .btn-primary { background: var(--accent); color: white; }
+  .btn-primary:hover { background: #b04830; transform: translateY(-1px); box-shadow: 0 4px 14px rgba(200,85,61,0.35); }
+  .btn-outline { background: transparent; color: var(--text); border: 1.5px solid var(--border); }
+  .btn-outline:hover { border-color: var(--text); background: var(--tag-bg); }
+
+  /* STATS */
+  .stats {
+    display: flex; justify-content: center; gap: 3rem; flex-wrap: wrap;
+    padding: 1.5rem 2rem 3rem; max-width: 700px; margin: 0 auto;
+  }
+  .stat { text-align: center; }
+  .stat-num { font-family: 'DM Serif Display', serif; font-size: 2rem; color: var(--text); }
+  .stat-label { font-size: 0.8rem; color: var(--muted); margin-top: 0.15rem; }
+
+  /* SEARCH BAR */
+  .search-bar-wrap {
+    max-width: 900px; margin: 0 auto 2rem; padding: 0 2rem;
+    display: flex; gap: 0.75rem; flex-wrap: wrap; align-items: center;
+  }
+  .search-input {
+    flex: 1; min-width: 220px;
+    padding: 0.7rem 1rem 0.7rem 2.5rem; border: 1.5px solid var(--border);
+    border-radius: 10px; font-family: 'DM Sans', sans-serif; font-size: 0.9rem;
+    background: var(--surface); outline: none; color: var(--text);
+    transition: border 0.18s; position: relative;
+  }
+  .search-input:focus { border-color: var(--accent); }
+  .search-wrap { position: relative; flex: 1; min-width: 220px; }
+  .search-icon { position: absolute; left: 0.8rem; top: 50%; transform: translateY(-50%); color: var(--muted); font-size: 0.95rem; pointer-events: none; }
+  .filter-select {
+    padding: 0.7rem 1rem; border: 1.5px solid var(--border); border-radius: 10px;
+    font-family: 'DM Sans', sans-serif; font-size: 0.875rem; background: var(--surface);
+    color: var(--text); outline: none; cursor: pointer;
+  }
+  .filter-select:focus { border-color: var(--accent); }
+
+  /* GRID */
+  .books-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+    gap: 1.25rem; max-width: 900px; margin: 0 auto; padding: 0 2rem 4rem;
+  }
+
+  /* BOOK CARD */
+  .book-card {
+    background: var(--surface); border-radius: 14px; border: 1px solid var(--border);
+    overflow: hidden; cursor: pointer; transition: all 0.2s;
+    box-shadow: var(--shadow);
+  }
+  .book-card:hover { transform: translateY(-3px); box-shadow: var(--shadow-hover); }
+  .book-img-placeholder {
+    width: 100%; height: 190px; background: linear-gradient(135deg, #ede9e3, #ddd7ce);
+    display: flex; align-items: center; justify-content: center;
+    font-size: 3rem; color: var(--muted);
+  }
+  .book-body { padding: 1rem; }
+  .book-title { font-weight: 600; font-size: 0.95rem; margin-bottom: 0.25rem; line-height: 1.35; }
+  .book-author { font-size: 0.8rem; color: var(--muted); margin-bottom: 0.6rem; }
+  .book-meta { display: flex; justify-content: space-between; align-items: center; }
+  .book-price { font-weight: 700; font-size: 1rem; color: var(--accent); }
+  .condition-badge {
+    font-size: 0.7rem; font-weight: 600; padding: 0.2rem 0.55rem; border-radius: 6px;
+    text-transform: uppercase; letter-spacing: 0.05em;
+  }
+  .cond-good { background: var(--green-light); color: var(--green); }
+  .cond-fair { background: #fef3e2; color: #c47a1e; }
+  .cond-new  { background: #e8f0fe; color: #2563eb; }
+  .book-seller { font-size: 0.78rem; color: var(--muted); margin-top: 0.6rem; display: flex; align-items: center; gap: 0.3rem; }
+  .book-dept { font-size: 0.75rem; background: var(--tag-bg); color: var(--muted); padding: 0.15rem 0.5rem; border-radius: 5px; display: inline-block; margin-top: 0.4rem; }
+
+  /* MODAL */
+  .modal-overlay {
+    display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.45);
+    z-index: 200; align-items: center; justify-content: center; padding: 1rem;
+  }
+  .modal-overlay.open { display: flex; }
+  .modal {
+    background: var(--surface); border-radius: 18px; max-width: 560px; width: 100%;
+    max-height: 90vh; overflow-y: auto; padding: 2rem; position: relative;
+    animation: fadeUp 0.25s ease;
+  }
+  .modal-close {
+    position: absolute; top: 1rem; right: 1rem; background: var(--tag-bg);
+    border: none; border-radius: 50%; width: 32px; height: 32px; cursor: pointer;
+    font-size: 1rem; display: flex; align-items: center; justify-content: center;
+    color: var(--muted); transition: background 0.15s;
+  }
+  .modal-close:hover { background: var(--border); color: var(--text); }
+  .modal-book-img-placeholder {
+    width: 100%; height: 240px; border-radius: 10px; margin-bottom: 1.25rem;
+    background: linear-gradient(135deg, #ede9e3, #ddd7ce);
+    display: flex; align-items: center; justify-content: center; font-size: 5rem; color: var(--muted);
+  }
+  .modal-title { font-family: 'DM Serif Display', serif; font-size: 1.6rem; margin-bottom: 0.25rem; }
+  .modal-author { color: var(--muted); margin-bottom: 1rem; }
+  .modal-price-row { display: flex; align-items: center; gap: 1rem; margin-bottom: 1.2rem; flex-wrap: wrap; }
+  .modal-price { font-size: 1.6rem; font-weight: 700; color: var(--accent); }
+  .modal-desc { color: var(--muted); line-height: 1.7; font-size: 0.9rem; margin-bottom: 1.5rem; }
+  .seller-card {
+    background: var(--tag-bg); border-radius: 12px; padding: 1rem;
+    display: flex; align-items: center; gap: 0.85rem; margin-bottom: 1.25rem;
+  }
+  .seller-avatar {
+    width: 44px; height: 44px; border-radius: 50%; background: var(--accent);
+    display: flex; align-items: center; justify-content: center;
+    color: white; font-weight: 700; font-size: 1rem; flex-shrink: 0;
+  }
+  .seller-name { font-weight: 600; font-size: 0.9rem; }
+  .seller-college { font-size: 0.8rem; color: var(--muted); }
+  .modal-actions { display: flex; gap: 0.75rem; }
+  .btn-full { width: 100%; }
+  .btn-green { background: var(--green); color: white; }
+  .btn-green:hover { background: #2d6636; transform: translateY(-1px); box-shadow: 0 4px 14px rgba(58,125,68,0.3); }
+  .btn-cart { background: var(--accent-light); color: var(--accent); border: 1.5px solid var(--accent); }
+  .btn-cart:hover { background: var(--accent); color: white; }
+
+  /* ====== CART PAGE ====== */
+  .cart-container { max-width: 720px; margin: 0 auto; padding: 3rem 2rem 4rem; }
+  .cart-container h2 { font-family: 'DM Serif Display', serif; font-size: 2rem; margin-bottom: 0.4rem; }
+  .cart-container .sub { color: var(--muted); margin-bottom: 2rem; }
+  .cart-empty { text-align: center; padding: 4rem 2rem; }
+  .cart-empty-icon { font-size: 3.5rem; margin-bottom: 1rem; }
+  .cart-empty h3 { font-family: 'DM Serif Display', serif; font-size: 1.4rem; margin-bottom: 0.5rem; }
+  .cart-empty p { color: var(--muted); }
+  .cart-items { display: flex; flex-direction: column; gap: 1rem; margin-bottom: 2rem; }
+  .cart-item {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 14px; padding: 1.25rem; display: flex;
+    align-items: center; gap: 1rem; box-shadow: var(--shadow);
+  }
+  .cart-item-emoji {
+    width: 60px; height: 60px; border-radius: 10px;
+    background: linear-gradient(135deg, #ede9e3, #ddd7ce);
+    display: flex; align-items: center; justify-content: center;
+    font-size: 1.8rem; flex-shrink: 0;
+  }
+  .cart-item-info { flex: 1; min-width: 0; }
+  .cart-item-title { font-weight: 600; font-size: 0.95rem; margin-bottom: 0.2rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .cart-item-author { font-size: 0.8rem; color: var(--muted); margin-bottom: 0.3rem; }
+  .cart-item-meta { display: flex; gap: 0.6rem; align-items: center; }
+  .cart-item-price { font-weight: 700; color: var(--accent); font-size: 1rem; }
+  .cart-remove {
+    background: none; border: 1px solid var(--border); border-radius: 8px;
+    width: 32px; height: 32px; cursor: pointer; color: var(--muted);
+    display: flex; align-items: center; justify-content: center;
+    transition: all 0.15s; font-size: 0.95rem; flex-shrink: 0;
+  }
+  .cart-remove:hover { border-color: #b91c1c; color: #b91c1c; background: #fdecea; }
+  .cart-summary {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 14px; padding: 1.5rem; box-shadow: var(--shadow);
+  }
+  .summary-row {
+    display: flex; justify-content: space-between; align-items: center;
+    padding: 0.5rem 0; font-size: 0.9rem;
+  }
+  .summary-row.total {
+    border-top: 1.5px solid var(--border); margin-top: 0.5rem; padding-top: 1rem;
+    font-weight: 700; font-size: 1.05rem;
+  }
+  .summary-label { color: var(--muted); }
+  .summary-value { font-weight: 600; }
+  .summary-total-value { color: var(--accent); font-size: 1.2rem; font-weight: 700; }
+
+  /* CHECKOUT FORM */
+  .checkout-section {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 14px; padding: 1.5rem; margin-top: 1.5rem;
+    box-shadow: var(--shadow);
+  }
+  .checkout-section h3 {
+    font-family: 'DM Serif Display', serif; font-size: 1.2rem;
+    margin-bottom: 1.25rem; padding-bottom: 0.75rem; border-bottom: 1px solid var(--border);
+  }
+  .form-row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
+  .checkout-section input, .checkout-section select, .checkout-section textarea {
+    width: 100%; padding: 0.75rem 1rem; border: 1.5px solid var(--border);
+    border-radius: 10px; font-family: 'DM Sans', sans-serif; font-size: 0.9rem;
+    background: var(--surface); color: var(--text); outline: none; transition: border 0.18s;
+  }
+  .checkout-section input:focus, .checkout-section select:focus { border-color: var(--accent); }
+  .checkout-section label {
+    display: block; font-size: 0.78rem; font-weight: 600;
+    text-transform: uppercase; letter-spacing: 0.07em;
+    color: var(--muted); margin-bottom: 0.4rem;
+  }
+  .pickup-options { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; margin: 0.5rem 0; }
+  .pickup-opt {
+    border: 2px solid var(--border); border-radius: 12px; padding: 1rem;
+    text-align: center; cursor: pointer; transition: all 0.18s;
+  }
+  .pickup-opt:hover, .pickup-opt.selected { border-color: var(--accent); background: var(--accent-light); }
+  .pickup-opt-icon { font-size: 1.75rem; margin-bottom: 0.4rem; }
+  .pickup-opt-title { font-weight: 600; font-size: 0.9rem; }
+  .pickup-opt-sub { font-size: 0.78rem; color: var(--muted); margin-top: 0.2rem; }
+
+  /* CHAT */
+  .chat-overlay {
+    display: none; position: fixed; bottom: 1.5rem; right: 1.5rem; z-index: 300;
+    width: 340px; background: var(--surface); border-radius: 16px;
+    border: 1px solid var(--border); box-shadow: 0 8px 32px rgba(0,0,0,0.18);
+    overflow: hidden; animation: fadeUp 0.25s ease;
+  }
+  .chat-overlay.open { display: flex; flex-direction: column; }
+  .chat-header {
+    background: var(--accent); color: white; padding: 1rem 1.25rem;
+    display: flex; justify-content: space-between; align-items: center;
+  }
+  .chat-header-name { font-weight: 600; font-size: 0.9rem; }
+  .chat-header-sub { font-size: 0.75rem; opacity: 0.8; }
+  .chat-close { background: none; border: none; color: white; cursor: pointer; font-size: 1.1rem; }
+  .chat-messages { flex: 1; padding: 1rem; height: 240px; overflow-y: auto; display: flex; flex-direction: column; gap: 0.6rem; }
+  .msg { max-width: 80%; padding: 0.55rem 0.85rem; border-radius: 12px; font-size: 0.85rem; line-height: 1.5; }
+  .msg.them { background: var(--tag-bg); color: var(--text); align-self: flex-start; border-bottom-left-radius: 3px; }
+  .msg.me { background: var(--accent); color: white; align-self: flex-end; border-bottom-right-radius: 3px; }
+  .chat-input-row { display: flex; gap: 0.5rem; padding: 0.75rem; border-top: 1px solid var(--border); }
+  .chat-input {
+    flex: 1; padding: 0.55rem 0.85rem; border: 1.5px solid var(--border); border-radius: 8px;
+    font-family: 'DM Sans', sans-serif; font-size: 0.85rem; outline: none; background: var(--bg);
+  }
+  .chat-input:focus { border-color: var(--accent); }
+  .chat-send {
+    padding: 0.55rem 0.9rem; background: var(--accent); color: white; border: none;
+    border-radius: 8px; cursor: pointer; font-size: 0.85rem; font-weight: 600;
+    transition: background 0.15s;
+  }
+  .chat-send:hover { background: #b04830; }
+
+  /* POST PAGE */
+  .post-container { max-width: 560px; margin: 0 auto; padding: 3rem 2rem 4rem; }
+  .post-container h2 { font-family: 'DM Serif Display', serif; font-size: 2rem; margin-bottom: 0.4rem; }
+  .post-container p.sub { color: var(--muted); margin-bottom: 2rem; }
+  .post-container .form-group { margin-bottom: 1.25rem; }
+  .post-container label { display: block; font-size: 0.82rem; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; margin-bottom: 0.4rem; }
+  .post-container input[type=text], .post-container input[type=number], .post-container textarea, .post-container select {
+    width: 100%; padding: 0.75rem 1rem; border: 1.5px solid var(--border);
+    border-radius: 10px; font-family: 'DM Sans', sans-serif; font-size: 0.9rem;
+    background: var(--surface); color: var(--text); outline: none; transition: border 0.18s;
+  }
+  .post-container input:focus, .post-container textarea:focus, .post-container select:focus { border-color: var(--accent); }
+  .post-container textarea { resize: vertical; min-height: 90px; }
+  .upload-zone {
+    border: 2px dashed var(--border); border-radius: 12px; padding: 2rem;
+    text-align: center; cursor: pointer; transition: all 0.2s; color: var(--muted);
+  }
+  .upload-zone:hover { border-color: var(--accent); color: var(--accent); background: var(--accent-light); }
+  .upload-icon { font-size: 2rem; margin-bottom: 0.5rem; }
+  .upload-label { font-size: 0.85rem; }
+  .post-form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
+  .success-banner {
+    display: none; background: var(--green-light); color: var(--green);
+    border: 1px solid #b6d9bc; border-radius: 10px; padding: 1rem 1.25rem;
+    margin-bottom: 1.5rem; font-weight: 500;
+  }
+
+  /* ====== ORDER CONFIRMATION PAGE ====== */
+  .order-wrap {
+    min-height: calc(100vh - 60px);
+    display: flex; align-items: center; justify-content: center;
+    padding: 2rem;
+  }
+  .order-card {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 20px; padding: 3rem 2.5rem;
+    max-width: 520px; width: 100%; text-align: center;
+    box-shadow: var(--shadow); animation: fadeUp 0.35s ease;
+  }
+  .order-success-ring {
+    width: 90px; height: 90px; border-radius: 50%;
+    background: var(--green-light); border: 3px solid var(--green);
+    display: flex; align-items: center; justify-content: center;
+    font-size: 2.5rem; margin: 0 auto 1.5rem;
+    animation: popIn 0.4s ease 0.1s both;
+  }
+  @keyframes popIn {
+    from { transform: scale(0.5); opacity: 0; }
+    to   { transform: scale(1); opacity: 1; }
+  }
+  .order-card h2 { font-family: 'DM Serif Display', serif; font-size: 1.9rem; margin-bottom: 0.5rem; }
+  .order-card .order-sub { color: var(--muted); line-height: 1.7; margin-bottom: 2rem; }
+  .order-id {
+    background: var(--tag-bg); border-radius: 10px; padding: 0.75rem 1.25rem;
+    font-size: 0.82rem; color: var(--muted); margin-bottom: 1.75rem; display: inline-block;
+  }
+  .order-id strong { color: var(--text); font-weight: 700; }
+  .order-items-summary {
+    background: var(--bg); border: 1px solid var(--border);
+    border-radius: 12px; padding: 1.25rem; margin-bottom: 1.75rem; text-align: left;
+  }
+  .order-items-summary h4 {
+    font-size: 0.78rem; font-weight: 700; text-transform: uppercase;
+    letter-spacing: 0.08em; color: var(--muted); margin-bottom: 0.75rem;
+  }
+  .order-book-row {
+    display: flex; justify-content: space-between; align-items: center;
+    font-size: 0.875rem; padding: 0.4rem 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .order-book-row:last-child { border-bottom: none; padding-bottom: 0; }
+  .order-book-name { font-weight: 500; }
+  .order-book-price { color: var(--accent); font-weight: 600; }
+  .order-total-row {
+    display: flex; justify-content: space-between; align-items: center;
+    margin-top: 0.75rem; padding-top: 0.75rem;
+    border-top: 2px solid var(--border);
+    font-weight: 700;
+  }
+  .order-total-amount { color: var(--accent); font-size: 1.1rem; }
+  .order-steps {
+    display: flex; gap: 1rem; margin-bottom: 2rem; text-align: left;
+  }
+  .order-step {
+    flex: 1; background: var(--tag-bg); border-radius: 10px; padding: 1rem;
+  }
+  .order-step-icon { font-size: 1.3rem; margin-bottom: 0.3rem; }
+  .order-step-title { font-weight: 600; font-size: 0.82rem; margin-bottom: 0.2rem; }
+  .order-step-desc { font-size: 0.75rem; color: var(--muted); line-height: 1.5; }
+  .order-actions { display: flex; gap: 0.75rem; justify-content: center; flex-wrap: wrap; }
+
+  /* SECTION HEADING */
+  .section-head {
+    max-width: 900px; margin: 0 auto 1.25rem; padding: 0 2rem;
+    display: flex; justify-content: space-between; align-items: baseline;
+  }
+  .section-head h2 { font-family: 'DM Serif Display', serif; font-size: 1.4rem; }
+  .section-head span { font-size: 0.82rem; color: var(--muted); }
+
+  /* TOAST */
+  .toast {
+    position: fixed; bottom: 1.5rem; left: 50%; transform: translateX(-50%) translateY(80px);
+    background: var(--text); color: white; padding: 0.75rem 1.5rem;
+    border-radius: 10px; font-size: 0.875rem; font-weight: 500;
+    z-index: 500; transition: transform 0.3s ease;
+    white-space: nowrap; pointer-events: none;
+  }
+  .toast.show { transform: translateX(-50%) translateY(0); }
+
+  /* EMPTY STATE */
+  .empty { text-align: center; padding: 4rem 2rem; color: var(--muted); }
+  .empty-icon { font-size: 3rem; margin-bottom: 1rem; }
+  .empty h3 { font-family: 'DM Serif Display', serif; font-size: 1.4rem; color: var(--text); margin-bottom: 0.5rem; }
+
+  /* MY ORDERS PAGE */
+  .orders-container { max-width: 720px; margin: 0 auto; padding: 3rem 2rem 4rem; }
+  .orders-container h2 { font-family: 'DM Serif Display', serif; font-size: 2rem; margin-bottom: 0.4rem; }
+  .orders-container .sub { color: var(--muted); margin-bottom: 2rem; }
+  .order-history-card {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 14px; padding: 1.5rem; margin-bottom: 1.25rem;
+    box-shadow: var(--shadow);
+  }
+  .order-history-header {
+    display: flex; justify-content: space-between; align-items: center;
+    margin-bottom: 1rem; padding-bottom: 0.75rem; border-bottom: 1px solid var(--border);
+    flex-wrap: wrap; gap: 0.5rem;
+  }
+  .order-history-id { font-weight: 700; font-size: 0.9rem; color: var(--text); }
+  .order-history-date { font-size: 0.78rem; color: var(--muted); }
+  .order-history-status {
+    font-size: 0.72rem; font-weight: 600; padding: 0.2rem 0.6rem;
+    border-radius: 6px; background: var(--green-light); color: var(--green);
+    text-transform: uppercase; letter-spacing: 0.05em;
+  }
+  .order-history-books { display: flex; flex-direction: column; gap: 0.5rem; margin-bottom: 1rem; }
+  .order-history-book-row {
+    display: flex; justify-content: space-between; align-items: center;
+    font-size: 0.875rem;
+  }
+  .order-history-total {
+    display: flex; justify-content: space-between; align-items: center;
+    font-weight: 700; font-size: 0.95rem;
+    padding-top: 0.75rem; border-top: 1.5px solid var(--border);
+  }
+  .order-history-total span:last-child { color: var(--accent); }
+
+  /* EMAIL STATUS */
+  .email-status {
+    display: flex; align-items: center; gap: 0.5rem;
+    font-size: 0.8rem; color: var(--muted); margin-top: 0.75rem;
+    padding: 0.5rem 0.75rem; background: var(--tag-bg); border-radius: 8px;
+  }
+  .email-status.sending { color: var(--muted); }
+  .email-status.sent { color: var(--green); }
+  .email-status.failed { color: #c47a1e; }
+
+  /* ====== MESSAGES PAGE ====== */
+  .messages-container { max-width: 720px; margin: 0 auto; padding: 3rem 2rem 4rem; }
+  .messages-container h2 { font-family: 'DM Serif Display', serif; font-size: 2rem; margin-bottom: 0.4rem; }
+  .messages-container .sub { color: var(--muted); margin-bottom: 2rem; }
+  .conversation-list { display: flex; flex-direction: column; gap: 0.75rem; }
+  .conversation-item {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 14px; padding: 1rem 1.25rem;
+    display: flex; align-items: center; gap: 1rem;
+    cursor: pointer; transition: all 0.18s; box-shadow: var(--shadow);
+  }
+  .conversation-item:hover { border-color: var(--accent); transform: translateY(-1px); box-shadow: var(--shadow-hover); }
+  .conversation-avatar {
+    width: 46px; height: 46px; border-radius: 50%; background: var(--accent);
+    color: white; font-weight: 700; font-size: 1.1rem;
+    display: flex; align-items: center; justify-content: center; flex-shrink: 0;
+  }
+  .conversation-info { flex: 1; min-width: 0; }
+  .conversation-name { font-weight: 600; font-size: 0.95rem; }
+  .conversation-book { font-size: 0.78rem; color: var(--muted); margin-top: 0.1rem; }
+  .conversation-preview { font-size: 0.82rem; color: var(--muted); margin-top: 0.25rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .conversation-time { font-size: 0.72rem; color: var(--muted); flex-shrink: 0; }
+  .unread-dot {
+    width: 9px; height: 9px; border-radius: 50%;
+    background: var(--accent); flex-shrink: 0;
+  }
+
+  /* ====== FULL CHAT PAGE ====== */
+  .chat-page-wrap { display: flex; flex-direction: column; height: calc(100vh - 60px); max-width: 720px; margin: 0 auto; }
+  .chat-page-header {
+    display: flex; align-items: center; gap: 1rem;
+    padding: 1rem 2rem; border-bottom: 1px solid var(--border);
+    background: var(--surface); flex-shrink: 0;
+  }
+  .chat-page-back {
+    background: var(--tag-bg); border: 1px solid var(--border);
+    border-radius: 8px; padding: 0.4rem 0.75rem;
+    font-size: 0.85rem; cursor: pointer; font-family: 'DM Sans', sans-serif;
+    font-weight: 500; transition: all 0.15s;
+  }
+  .chat-page-back:hover { border-color: var(--accent); background: var(--accent-light); }
+  .chat-page-avatar {
+    width: 38px; height: 38px; border-radius: 50%; background: var(--accent);
+    color: white; font-weight: 700; display: flex; align-items: center; justify-content: center;
+    font-size: 0.95rem; flex-shrink: 0;
+  }
+  .chat-page-name { font-weight: 600; font-size: 0.95rem; }
+  .chat-page-book { font-size: 0.75rem; color: var(--muted); }
+  .chat-page-messages {
+    flex: 1; overflow-y: auto; padding: 1.5rem 2rem;
+    display: flex; flex-direction: column; gap: 0.6rem;
+  }
+  .chat-page-input-row {
+    display: flex; gap: 0.75rem; padding: 1rem 2rem;
+    border-top: 1px solid var(--border); background: var(--surface); flex-shrink: 0;
+  }
+  .chat-page-input {
+    flex: 1; padding: 0.75rem 1rem; border: 1.5px solid var(--border);
+    border-radius: 10px; font-family: 'DM Sans', sans-serif; font-size: 0.9rem;
+    outline: none; background: var(--bg); transition: border 0.18s;
+  }
+  .chat-page-input:focus { border-color: var(--accent); }
+  .chat-msg-time { font-size: 0.65rem; color: var(--muted); margin-top: 0.15rem; text-align: right; }
+  .chat-msg-time.them { text-align: left; }
+  .chat-date-divider {
+    text-align: center; font-size: 0.72rem; color: var(--muted);
+    margin: 0.5rem 0; position: relative;
+  }
+  .chat-date-divider::before, .chat-date-divider::after {
+    content: ''; position: absolute; top: 50%; width: 35%; height: 1px; background: var(--border);
+  }
+  .chat-date-divider::before { left: 0; }
+  .chat-date-divider::after { right: 0; }
+
+  @media (max-width: 500px) {
+    .post-form-row, .form-row-2 { grid-template-columns: 1fr; }
+    .pickup-options { grid-template-columns: 1fr; }
+    .chat-overlay { width: calc(100vw - 2rem); right: 1rem; }
+    .order-steps { flex-direction: column; }
+    .cart-item { flex-wrap: wrap; }
+    .chat-page-messages { padding: 1rem; }
+    .chat-page-input-row { padding: 0.75rem 1rem; }
+    .chat-page-header { padding: 0.75rem 1rem; }
+  }
+</style>
+</head>
+<body>
+
+<!-- NAV -->
+<nav>
+  <div class="logo" onclick="handleLogoClick()">Book<span>Swap</span></div>
+  <div class="nav-links" id="nav-links">
+    <!-- Populated by JS -->
+  </div>
+</nav>
+
+<!-- TOAST -->
+<div class="toast" id="toast"></div>
+
+<!-- ===== LOGIN PAGE ===== -->
+<div class="page" id="page-login">
+  <div class="login-wrap">
+    <div class="login-card">
+      <div class="login-logo">Book<span>Swap</span></div>
+      <div class="login-tagline">🎓 The student book marketplace</div>
+
+      <div class="login-tabs">
+        <button class="login-tab active" id="tab-signin" onclick="switchAuthTab('signin')">Sign In</button>
+        <button class="login-tab" id="tab-signup" onclick="switchAuthTab('signup')">Create Account</button>
+      </div>
+
+      <!-- SIGN IN -->
+      <div class="auth-form active" id="form-signin">
+        <div class="auth-error" id="signin-error"></div>
+        <div class="form-group">
+          <label>Email Address</label>
+          <input type="text" id="signin-email" placeholder="you@college.edu" />
+        </div>
+        <div class="form-group">
+          <label>Password</label>
+          <input type="password" id="signin-password" placeholder="Enter your password" onkeydown="if(event.key==='Enter') doSignIn()" />
+        </div>
+        <button class="btn btn-primary btn-full" onclick="doSignIn()" style="margin-top:0.25rem;">Sign In →</button>
+        <div class="auth-divider">or</div>
+        <button class="google-btn" onclick="doGoogleLogin()">
+          <span style="font-size:1.1rem;">G</span> Continue with Google
+        </button>
+      </div>
+
+      <!-- SIGN UP -->
+      <div class="auth-form" id="form-signup">
+        <div class="auth-error" id="signup-error"></div>
+        <div class="form-group">
+          <label>Full Name</label>
+          <input type="text" id="signup-name" placeholder="e.g. Rohan Mehta" />
+        </div>
+        <div class="form-group">
+          <label>Email Address</label>
+          <input type="text" id="signup-email" placeholder="you@college.edu" />
+        </div>
+        <div class="form-group">
+          <label>Password</label>
+          <input type="password" id="signup-password" placeholder="Min. 6 characters" onkeydown="if(event.key==='Enter') doSignUp()" />
+        </div>
+        <button class="btn btn-primary btn-full" onclick="doSignUp()" style="margin-top:0.25rem;">Create Account →</button>
+        <div class="auth-divider">or</div>
+        <button class="google-btn" onclick="doGoogleLogin()">
+          <span style="font-size:1.1rem;">G</span> Continue with Google
+        </button>
+      </div>
+
+    </div>
+  </div>
+</div>
+
+<!-- ===== HOME PAGE ===== -->
+<div class="page" id="page-home">
+  <div class="hero">
+    <div class="hero-tag">🎓 For Students, By Students</div>
+    <h1>Buy & Sell<br/><em>Second-hand Books</em><br/>on Campus</h1>
+    <p>Find textbooks you need, sell the ones you don't. Connect directly with students from your college and save big.</p>
+    <div class="hero-actions">
+      <button class="btn btn-primary" onclick="showPage('browse')">Browse Books</button>
+      <button class="btn btn-outline" onclick="requireLogin('post')">Sell a Book</button>
+    </div>
+  </div>
+  <div class="stats">
+    <div class="stat"><div class="stat-num">240+</div><div class="stat-label">Books Listed</div></div>
+    <div class="stat"><div class="stat-num">180+</div><div class="stat-label">Students Connected</div></div>
+    <div class="stat"><div class="stat-num">₹60k+</div><div class="stat-label">Saved by Students</div></div>
+  </div>
+</div>
+
+<!-- ===== BROWSE PAGE ===== -->
+<div class="page" id="page-browse">
+  <div style="padding-top:2.5rem;"></div>
+  <div class="section-head">
+    <h2>All Books</h2>
+    <span id="book-count">6 listings</span>
+  </div>
+  <div class="search-bar-wrap">
+    <div class="search-wrap">
+      <span class="search-icon">🔍</span>
+      <input class="search-input" type="text" placeholder="Search by title, subject, author…" id="search-input" oninput="filterBooks()"/>
+    </div>
+    <select class="filter-select" id="filter-dept" onchange="filterBooks()">
+      <option value="">All Departments</option>
+      <option>Computer Engineering</option>
+      <option>Mechanical Engineering</option>
+      <option>Civil Engineering</option>
+      <option>Electronics</option>
+      <option>Information Technology</option>
+    </select>
+    <select class="filter-select" id="filter-cond" onchange="filterBooks()">
+      <option value="">Any Condition</option>
+      <option>Like New</option>
+      <option>Good</option>
+      <option>Fair</option>
+    </select>
+  </div>
+  <div class="books-grid" id="books-grid"></div>
+</div>
+
+<!-- ===== CART PAGE ===== -->
+<div class="page" id="page-cart">
+  <div class="cart-container">
+    <h2>Your Cart 🛒</h2>
+    <p class="sub">Review your selected books before checkout.</p>
+
+    <div id="cart-empty-state" class="cart-empty" style="display:none;">
+      <div class="cart-empty-icon">🛒</div>
+      <h3>Your cart is empty</h3>
+      <p>Browse books and add them to your cart to get started.</p>
+      <button class="btn btn-primary" onclick="showPage('browse')" style="margin-top:1.5rem;">Browse Books</button>
+    </div>
+
+    <div id="cart-content">
+      <div class="cart-items" id="cart-items-list"></div>
+
+      <div class="cart-summary" id="cart-summary">
+        <div class="summary-row">
+          <span class="summary-label">Subtotal</span>
+          <span class="summary-value" id="cart-subtotal">₹0</span>
+        </div>
+        <div class="summary-row">
+          <span class="summary-label">Platform Fee</span>
+          <span class="summary-value">Free</span>
+        </div>
+        <div class="summary-row total">
+          <span>Total</span>
+          <span class="summary-total-value" id="cart-total">₹0</span>
+        </div>
+      </div>
+
+      <!-- CHECKOUT SECTION -->
+      <div class="checkout-section">
+        <h3>Delivery Details</h3>
+        <div class="form-group">
+          <label>How would you like to receive the books?</label>
+          <div class="pickup-options">
+            <div class="pickup-opt selected" id="co-opt-pickup" onclick="selectCheckoutPickup('self')">
+              <div class="pickup-opt-icon">🚶</div>
+              <div class="pickup-opt-title">Pick Up Yourself</div>
+              <div class="pickup-opt-sub">Meet the seller on campus. Free!</div>
+            </div>
+            <div class="pickup-opt" id="co-opt-delivery" onclick="selectCheckoutPickup('deliver')">
+              <div class="pickup-opt-icon">🛵</div>
+              <div class="pickup-opt-title">Request Delivery</div>
+              <div class="pickup-opt-sub">Delivered to your hostel/address.</div>
+            </div>
+          </div>
+        </div>
+        <div id="delivery-address-row" style="display:none;" class="form-group">
+          <label>Delivery Address</label>
+          <input type="text" id="co-address" placeholder="Hostel name, room number, or address" />
+        </div>
+        <div class="form-row-2">
+          <div class="form-group">
+            <label>Your Phone</label>
+            <input type="text" id="co-phone" placeholder="e.g. 98765 43210" />
+          </div>
+          <div class="form-group">
+            <label>Preferred Time</label>
+            <select id="co-time">
+              <option>Morning (8AM–12PM)</option>
+              <option>Afternoon (12PM–4PM)</option>
+              <option>Evening (4PM–8PM)</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-group">
+          <label>Any notes for the seller?</label>
+          <input type="text" id="co-notes" placeholder="e.g. I'll be at the library entrance" />
+        </div>
+        <button class="btn btn-primary btn-full" onclick="placeOrder()" style="margin-top:0.5rem;">Place Order →</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ===== ORDER CONFIRMATION PAGE ===== -->
+<div class="page" id="page-order">
+  <div class="order-wrap">
+    <div class="order-card">
+      <div class="order-success-ring">✓</div>
+      <h2>Order Confirmed!</h2>
+      <p class="order-sub">Your request has been sent to the seller(s). They'll reach out shortly to arrange the handover. Happy reading! 📚</p>
+
+      <div class="order-id">
+        Order ID: <strong id="order-id-text">#BS-00000</strong>
+      </div>
+
+      <div class="order-items-summary" id="order-items-summary">
+        <h4>Items Ordered</h4>
+        <!-- Populated by JS -->
+      </div>
+
+      <div class="order-steps">
+        <div class="order-step">
+          <div class="order-step-icon">📬</div>
+          <div class="order-step-title">Seller Notified</div>
+          <div class="order-step-desc">The seller has been alerted about your order.</div>
+        </div>
+        <div class="order-step">
+          <div class="order-step-icon">💬</div>
+          <div class="order-step-title">They'll Contact You</div>
+          <div class="order-step-desc">Expect a message to coordinate handover.</div>
+        </div>
+        <div class="order-step">
+          <div class="order-step-icon">📖</div>
+          <div class="order-step-title">Happy Reading!</div>
+          <div class="order-step-desc">Save big and pass the books on later.</div>
+        </div>
+      </div>
+
+      <div class="order-actions">
+        <button class="btn btn-primary" onclick="showPage('browse')">Browse More Books</button>
+        <button class="btn btn-outline" onclick="requireLogin('orders')">📦 My Orders</button>
+        <button class="btn btn-outline" onclick="showPage('home')">Go Home</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ===== POST PAGE ===== -->
+<div class="page" id="page-post">
+  <div class="post-container">
+    <h2>List Your Book</h2>
+    <p class="sub">Fill in the details and let other students find your book.</p>
+    <div class="success-banner" id="post-success">✅ Your book has been listed! Students can now find it.</div>
+    <div class="form-group">
+      <label>Book Title</label>
+      <input type="text" id="p-title" placeholder="e.g. Engineering Mathematics Vol. 2"/>
+    </div>
+    <div class="form-group">
+      <label>Author</label>
+      <input type="text" id="p-author" placeholder="e.g. B.S. Grewal"/>
+    </div>
+    <div class="post-form-row">
+      <div class="form-group">
+        <label>Department</label>
+        <select id="p-dept">
+          <option>Computer Engineering</option>
+          <option>Mechanical Engineering</option>
+          <option>Civil Engineering</option>
+          <option>Electronics</option>
+          <option>Information Technology</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label>Condition</label>
+        <select id="p-cond">
+          <option>Like New</option>
+          <option>Good</option>
+          <option>Fair</option>
+        </select>
+      </div>
+    </div>
+    <div class="form-group">
+      <label>Desired Price (₹)</label>
+      <input type="number" id="p-price" placeholder="e.g. 250"/>
+    </div>
+    <div class="form-group">
+      <label>Description / Condition Notes</label>
+      <textarea id="p-desc" placeholder="Describe the book condition, any highlights or torn pages, edition, etc."></textarea>
+    </div>
+    <div class="form-group">
+      <label>Book Photo</label>
+      <div class="upload-zone" onclick="document.getElementById('p-file').click()">
+        <div class="upload-icon">📷</div>
+        <div class="upload-label" id="upload-label">Click to upload a photo of your book</div>
+        <input type="file" id="p-file" accept="image/*" style="display:none" onchange="handleFileUpload(event)"/>
+      </div>
+      <img id="upload-preview" src="" alt="Preview" style="display:none;width:100%;max-height:200px;object-fit:cover;border-radius:10px;margin-top:0.75rem;border:1.5px solid var(--border);"/>
+    </div>
+    <button class="btn btn-primary btn-full" onclick="submitBook()" style="margin-top:0.5rem;">List Book →</button>
+  </div>
+</div>
+
+<!-- ===== MY ORDERS PAGE ===== -->
+<div class="page" id="page-orders">
+  <div class="orders-container">
+    <h2>My Orders 📦</h2>
+    <p class="sub">All your past orders in one place.</p>
+    <div id="orders-empty" class="cart-empty" style="display:none;">
+      <div class="cart-empty-icon">📦</div>
+      <h3>No orders yet</h3>
+      <p>Place your first order by browsing books!</p>
+      <button class="btn btn-primary" onclick="showPage('browse')" style="margin-top:1.5rem;">Browse Books</button>
+    </div>
+    <div id="orders-list"></div>
+  </div>
+</div>
+
+<!-- ===== MESSAGES PAGE ===== -->
+<div class="page" id="page-messages">
+  <div class="messages-container">
+    <h2>Messages 💬</h2>
+    <p class="sub">Your conversations with buyers and sellers.</p>
+    <div id="messages-empty" class="cart-empty" style="display:none;">
+      <div class="cart-empty-icon">💬</div>
+      <h3>No messages yet</h3>
+      <p>Start a conversation by clicking "Chat with Seller" on any book.</p>
+      <button class="btn btn-primary" onclick="showPage('browse')" style="margin-top:1.5rem;">Browse Books</button>
+    </div>
+    <div class="conversation-list" id="conversation-list"></div>
+  </div>
+</div>
+
+<!-- ===== CHAT PAGE ===== -->
+<div class="page" id="page-chat">
+  <div class="chat-page-wrap">
+    <div class="chat-page-header">
+      <button class="chat-page-back" onclick="showPage('messages')">← Back</button>
+      <div class="chat-page-avatar" id="chat-page-avatar">?</div>
+      <div>
+        <div class="chat-page-name" id="chat-page-name">Seller</div>
+        <div class="chat-page-book" id="chat-page-book">📚 Book title</div>
+      </div>
+    </div>
+    <div class="chat-page-messages" id="chat-page-messages"></div>
+    <div class="chat-page-input-row">
+      <input class="chat-page-input" type="text" id="chat-page-input" placeholder="Type a message…" onkeydown="if(event.key==='Enter') sendChatMessage()"/>
+      <button class="btn btn-primary" onclick="sendChatMessage()" style="padding:0.75rem 1.25rem;">Send</button>
+    </div>
+  </div>
+</div>
+
+<!-- BOOK DETAIL MODAL -->
+<div class="modal-overlay" id="book-modal">
+  <div class="modal">
+    <button class="modal-close" onclick="closeModal()">✕</button>
+    <div id="modal-img-wrap"></div>
+    <div class="book-dept" id="modal-dept" style="margin-bottom:0.75rem;"></div>
+    <div class="modal-title" id="modal-title"></div>
+    <div class="modal-author" id="modal-author"></div>
+    <div class="modal-price-row">
+      <div class="modal-price" id="modal-price"></div>
+      <div class="condition-badge" id="modal-cond"></div>
+    </div>
+    <div class="modal-desc" id="modal-desc"></div>
+    <div class="seller-card">
+      <div class="seller-avatar" id="modal-avatar"></div>
+      <div>
+        <div class="seller-name" id="modal-seller"></div>
+        <div class="seller-college">📍 Pune Engineering College</div>
+      </div>
+    </div>
+    <div class="modal-actions">
+      <button class="btn btn-green" style="flex:1" onclick="addToCartFromModal()">🛒 Add to Cart</button>
+      <button class="btn btn-outline" style="flex:1" id="modal-chat-btn">💬 Chat with Seller</button>
+    </div>
+    <button class="btn btn-primary btn-full" style="margin-top:0.65rem;" onclick="buyNow()">⚡ Buy Now</button>
+  </div>
+</div>
+
+<!-- EMAIL PREVIEW MODAL -->
+<div class="modal-overlay" id="email-preview-modal">
+  <div class="modal" style="max-width:600px;">
+    <button class="modal-close" onclick="document.getElementById('email-preview-modal').classList.remove('open')">✕</button>
+    <h3 style="font-family:'DM Serif Display',serif;font-size:1.4rem;margin-bottom:1.25rem;">📧 Order Confirmation Email</h3>
+    <div style="background:var(--bg);border:1px solid var(--border);border-radius:12px;padding:1.25rem;margin-bottom:1rem;font-size:0.875rem;">
+      <div style="margin-bottom:0.5rem;"><span style="color:var(--muted);font-weight:600;font-size:0.75rem;text-transform:uppercase;letter-spacing:0.06em;">To</span><br/><span id="email-modal-to" style="font-weight:500;"></span></div>
+      <div style="border-top:1px solid var(--border);padding-top:0.5rem;margin-top:0.5rem;"><span style="color:var(--muted);font-weight:600;font-size:0.75rem;text-transform:uppercase;letter-spacing:0.06em;">Subject</span><br/><span id="email-modal-subject" style="font-weight:600;"></span></div>
+    </div>
+    <div style="background:var(--bg);border:1px solid var(--border);border-radius:12px;padding:1.25rem;margin-bottom:1.5rem;max-height:320px;overflow-y:auto;">
+      <pre id="email-modal-body" style="white-space:pre-wrap;font-family:'DM Sans',sans-serif;font-size:0.875rem;line-height:1.7;color:var(--text);margin:0;"></pre>
+    </div>
+    <div style="display:flex;gap:0.75rem;flex-wrap:wrap;">
+      <button id="email-modal-copy-btn" class="btn btn-primary" style="flex:1;">📋 Copy Email</button>
+      <button class="btn btn-outline" style="flex:1;" onclick="document.getElementById('email-preview-modal').classList.remove('open')">Close</button>
+    </div>
+    <p style="font-size:0.78rem;color:var(--muted);margin-top:1rem;text-align:center;">Copy this email and paste it into Gmail, Outlook, or any mail app to send to yourself.</p>
+  </div>
+</div>
+
+<script>
+// ---- DATA ----
+const seedBooks = [
+  { id:1, title:"Engineering Mathematics Vol. 2", author:"B.S. Grewal", dept:"Computer Engineering", price:220, cond:"Good", seller:"Rohan Mehta", desc:"Slightly highlighted in Chapter 4 and 5. All pages intact, no torn pages. Perfect for 2nd year.", emoji:"📐" },
+  { id:2, title:"Data Structures & Algorithms", author:"Mark Allen Weiss", dept:"Information Technology", price:180, cond:"Like New", seller:"Sneha Patil", desc:"Bought but barely used. Spine is perfect. Has a sticky note on binary trees chapter.", emoji:"💻" },
+  { id:3, title:"Strength of Materials", author:"R.K. Bansal", dept:"Mechanical Engineering", price:150, cond:"Fair", seller:"Arjun Desai", desc:"Some pencil markings inside. Cover has minor wear. Content fully readable and usable.", emoji:"⚙️" },
+  { id:4, title:"Basic Electrical Engineering", author:"V.K. Mehta", dept:"Electronics", price:120, cond:"Good", seller:"Priya Joshi", desc:"Good condition overall, notes written on 3–4 pages with pencil. Easy to erase.", emoji:"⚡" },
+  { id:5, title:"Fluid Mechanics", author:"R.K. Rajput", dept:"Civil Engineering", price:200, cond:"Like New", seller:"Karan Shah", desc:"Unread, just bought from a senior. Wrong subject for my branch so selling. As good as new.", emoji:"🌊" },
+  { id:6, title:"Object Oriented Programming in C++", author:"E. Balagurusamy", dept:"Computer Engineering", price:160, cond:"Good", seller:"Meera Nair", desc:"Used for one semester. Some annotations in first few chapters. Otherwise clean.", emoji:"🖥️" },
+];
+window.seedBooks = seedBooks;
+
+// ---- STATE (global) ----
+window.books = [...seedBooks];
+window.currentUser = null;
+window.cart = [];
+window.orders = [];
+window.activeModalBook = null;
+window.checkoutPickup = 'self';
+
+// ---- UTILS ----
+function condClass(c) {
+  if (c === 'Like New') return 'cond-new';
+  if (c === 'Good') return 'cond-good';
+  return 'cond-fair';
+}
+
+function showToast(msg) {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  setTimeout(() => t.classList.remove('show'), 2600);
+}
+
+function genOrderId() {
+  return '#BS-' + Math.floor(10000 + Math.random() * 90000);
+}
+
+// ---- AUTH UI ----
+function switchAuthTab(tab) {
+  document.getElementById('tab-signin').classList.toggle('active', tab === 'signin');
+  document.getElementById('tab-signup').classList.toggle('active', tab === 'signup');
+  document.getElementById('form-signin').classList.toggle('active', tab === 'signin');
+  document.getElementById('form-signup').classList.toggle('active', tab === 'signup');
+}
+
+function doSignIn() { /* handled by Firebase module */ }
+function doSignUp() { /* handled by Firebase module */ }
+function doGoogleLogin() { showToast('Google login coming soon!'); }
+function doLogout() { /* handled by Firebase module */ }
+
+function requireLogin(page) {
+  if (!window.currentUser) { showPage('login'); return; }
+  showPage(page);
+}
+
+// ---- PROFILE DROPDOWN ----
+function toggleProfileDropdown(e) {
+  e.stopPropagation();
+  const dd = document.getElementById('profile-dropdown');
+  dd.classList.toggle('open');
+}
+
+function closeProfileDropdown() {
+  const dd = document.getElementById('profile-dropdown');
+  if (dd) dd.classList.remove('open');
+}
+
+document.addEventListener('click', function(e) {
+  const wrap = document.getElementById('profile-wrap');
+  if (wrap && !wrap.contains(e.target)) closeProfileDropdown();
+});
+
+// ---- NAV ----
+function renderNav() {
+  const nav = document.getElementById('nav-links');
+  const currentUser = window.currentUser;
+  if (!currentUser) {
+    nav.innerHTML = `
+      <button class="nav-btn ghost" onclick="showPage('browse')">Browse</button>
+      <button class="nav-btn primary" onclick="showPage('login')">Sign In</button>
+    `;
+  } else {
+    nav.innerHTML = `
+      <button class="nav-btn ghost" onclick="showPage('browse')">Browse</button>
+      <button class="nav-btn ghost" onclick="requireLogin('post')">+ List Book</button>
+      <button class="cart-btn" onclick="requireLogin('messages')" style="position:relative;">
+        💬
+        <span class="cart-badge" id="msg-badge">0</span>
+      </button>
+      <button class="cart-btn" onclick="requireLogin('cart')">
+        🛒 Cart
+        <span class="cart-badge" id="cart-badge">0</span>
+      </button>
+      <div class="profile-wrap" id="profile-wrap">
+        <div class="user-chip" onclick="toggleProfileDropdown(event)" title="Account menu">
+          <div class="user-chip-avatar">${currentUser.name.charAt(0).toUpperCase()}</div>
+          ${currentUser.name.split(' ')[0]}
+          <span style="font-size:0.65rem;color:var(--muted);margin-left:2px;">▾</span>
+        </div>
+        <div class="profile-dropdown" id="profile-dropdown">
+          <div class="profile-dropdown-header">
+            <div class="profile-dropdown-name">${currentUser.name}</div>
+            <div class="profile-dropdown-email">${currentUser.email}</div>
+          </div>
+          <button class="profile-dropdown-item" onclick="closeProfileDropdown();requireLogin('post')">📚 List a Book</button>
+          <button class="profile-dropdown-item" onclick="closeProfileDropdown();requireLogin('messages')">💬 Messages</button>
+          <button class="profile-dropdown-item" onclick="closeProfileDropdown();requireLogin('orders')">📦 My Orders</button>
+          <button class="profile-dropdown-item danger" onclick="doLogout()">🚪 Sign Out</button>
+        </div>
+      </div>
+    `;
+    updateCartBadge();
+    updateMsgBadge();
+  }
+}
+
+function updateMsgBadge() {
+  const badge = document.getElementById('msg-badge');
+  if (!badge || !window.currentUser) return;
+  // Listen for unread messages — any chat with a message newer than last seen
+  const { _fbDb: db, _fbRef: ref, _fbOnValue: onValue } = window;
+  if (!db) return;
+  onValue(ref(db, 'userChats/' + window.currentUser.uid), (snap) => {
+    const data = snap.val();
+    if (!data) { badge.classList.remove('visible'); return; }
+    // Count conversations updated after user last viewed messages
+    const lastViewed = parseInt(localStorage.getItem('bs_msgs_viewed_' + window.currentUser.uid) || '0');
+    const unread = Object.values(data).filter(c => c.updatedAt > lastViewed).length;
+    if (unread > 0) {
+      badge.textContent = unread;
+      badge.classList.add('visible');
+    } else {
+      badge.classList.remove('visible');
+    }
+  });
+}
+
+function updateCartBadge() {
+  const badge = document.getElementById('cart-badge');
+  if (!badge) return;
+  if (window.cart.length > 0) {
+    badge.textContent = window.cart.length;
+    badge.classList.add('visible');
+  } else {
+    badge.classList.remove('visible');
+  }
+}
+
+// ---- CART ----
+function addToCart(book) {
+  if (!window.currentUser) { showPage('login'); return; }
+  const exists = window.cart.find(b => b.id === book.id);
+  if (exists) { showToast('Already in cart!'); return; }
+  window.cart.push(book);
+  updateCartBadge();
+  showToast(book.title.split(' ').slice(0,3).join(' ') + '… added to cart 🛒');
+}
+
+function addToCartFromModal() {
+  if (window.activeModalBook) {
+    addToCart(window.activeModalBook);
+    closeModal();
+  }
+}
+
+function buyNow() {
+  if (window.activeModalBook) {
+    addToCart(window.activeModalBook);
+    closeModal();
+    showPage('cart');
+  }
+}
+
+function removeFromCart(id) {
+  window.cart = window.cart.filter(b => b.id !== id);
+  updateCartBadge();
+  renderCart();
+}
+
+function renderCart() {
+  const list = document.getElementById('cart-items-list');
+  const emptyState = document.getElementById('cart-empty-state');
+  const content = document.getElementById('cart-content');
+
+  if (window.cart.length === 0) {
+    emptyState.style.display = 'block';
+    content.style.display = 'none';
+    return;
+  }
+  emptyState.style.display = 'none';
+  content.style.display = 'block';
+
+  list.innerHTML = window.cart.map(b => `
+    <div class="cart-item">
+      <div class="cart-item-emoji">${b.emoji}</div>
+      <div class="cart-item-info">
+        <div class="cart-item-title">${b.title}</div>
+        <div class="cart-item-author">${b.author}</div>
+        <div class="cart-item-meta">
+          <span class="cart-item-price">₹${b.price}</span>
+          <span class="condition-badge ${condClass(b.cond)}">${b.cond}</span>
+        </div>
+      </div>
+      <button class="cart-remove" onclick="removeFromCart(${b.id})" title="Remove">✕</button>
+    </div>
+  `).join('');
+
+  const total = window.cart.reduce((s, b) => s + b.price, 0);
+  document.getElementById('cart-subtotal').textContent = '₹' + total;
+  document.getElementById('cart-total').textContent = '₹' + total;
+}
+
+// ---- CHECKOUT ----
+function selectCheckoutPickup(type) {
+  window.checkoutPickup = type;
+  document.getElementById('co-opt-pickup').classList.toggle('selected', type === 'self');
+  document.getElementById('co-opt-delivery').classList.toggle('selected', type === 'deliver');
+  document.getElementById('delivery-address-row').style.display = type === 'deliver' ? 'block' : 'none';
+}
+
+async function sendOrderConfirmationEmail(order) {
+  const emailStatusEl = document.getElementById('email-status-' + order.id);
+  if (!emailStatusEl) return;
+
+  const date = new Date(order.date).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' });
+  const itemsList = order.items.map(b => `  ${b.emoji} ${b.title} by ${b.author} — Rs.${b.price}`).join('\n');
+  const deliveryInfo = order.pickup === 'deliver' ? `Delivery to: ${order.address}` : 'Self pickup on campus';
+
+  const emailBody =
+`Hi ${order.userName}!
+
+Great news — your BookSwap order has been confirmed!
+
+ORDER DETAILS
+-------------
+Order ID : ${order.id}
+Date     : ${date}
+
+Books Ordered:
+${itemsList}
+
+Total Paid : Rs.${order.total}
+
+DELIVERY INFO
+-------------
+${deliveryInfo}
+Preferred Time : ${order.time}
+Contact Phone  : ${order.phone}
+
+The seller has been notified and will reach out to you shortly to arrange the handover.
+
+Happy reading and happy saving!
+
+Warm regards,
+The BookSwap Team`;
+
+  try {
+    const result = await emailjs.send('service_oquplrr', 'template_7ak7fkb', {
+      to_email: order.userEmail,
+      subject: `Order Confirmed! ${order.id} - BookSwap`,
+      message: emailBody,
+      from_name: 'BookSwap',
+      reply_to: order.userEmail
+    });
+    console.log('EmailJS success:', result);
+    emailStatusEl.className = 'email-status sent';
+    emailStatusEl.innerHTML = `✅ Confirmation email sent to <strong>${order.userEmail}</strong>`;
+  } catch (err) {
+    console.error('EmailJS error:', err);
+    const errMsg = err?.text || err?.message || JSON.stringify(err);
+    emailStatusEl.className = 'email-status failed';
+    emailStatusEl.innerHTML = `⚠️ Email failed: <strong>${errMsg}</strong>`;
+  }
+}
+
+function showEmailModal(orderId) {
+  const order = orders.find(o => o.id === orderId);
+  if (!order || !order._emailSubject) return;
+  document.getElementById('email-modal-to').textContent = order.userEmail;
+  document.getElementById('email-modal-subject').textContent = order._emailSubject;
+  document.getElementById('email-modal-body').textContent = order._emailBody;
+  document.getElementById('email-modal-copy-btn').onclick = () => {
+    const full = `To: ${order.userEmail}\nSubject: ${order._emailSubject}\n\n${order._emailBody}`;
+    navigator.clipboard.writeText(full).then(() => {
+      const btn = document.getElementById('email-modal-copy-btn');
+      btn.textContent = '✅ Copied!';
+      setTimeout(() => btn.textContent = '📋 Copy Email', 2000);
+    });
+  };
+  document.getElementById('email-preview-modal').classList.add('open');
+}
+
+// placeOrder is handled by Firebase module above
+
+// ---- MY ORDERS ----
+function renderOrders() {
+  const list = document.getElementById('orders-list');
+  const empty = document.getElementById('orders-empty');
+  if (!window.orders || window.orders.length === 0) {
+    empty.style.display = 'block';
+    list.innerHTML = '';
+    return;
+  }
+  empty.style.display = 'none';
+  list.innerHTML = window.orders.map(o => `
+    <div class="order-history-card">
+      <div class="order-history-header">
+        <div>
+          <div class="order-history-id">${o.id}</div>
+          <div class="order-history-date">${new Date(o.date).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })}</div>
+        </div>
+        <span class="order-history-status">Confirmed</span>
+      </div>
+      <div class="order-history-books">
+        ${o.items.map(b => `
+          <div class="order-history-book-row">
+            <span>${b.emoji} ${b.title} <span style="color:var(--muted);font-size:0.8rem;">by ${b.author}</span></span>
+            <span style="font-weight:600;color:var(--accent);">₹${b.price}</span>
+          </div>
+        `).join('')}
+      </div>
+      <div class="order-history-total">
+        <span>Total Paid</span>
+        <span>₹${o.total}</span>
+      </div>
+      <div style="margin-top:0.75rem;font-size:0.8rem;color:var(--muted);">
+        ${o.pickup === 'deliver' ? `🛵 Delivery · ${o.address}` : '🚶 Self Pickup'} &nbsp;·&nbsp; 🕐 ${o.time}
+      </div>
+    </div>
+  `).join('');
+}
+
+// ---- BOOKS ----
+function renderCards(list) {
+  const grid = document.getElementById('books-grid');
+  document.getElementById('book-count').textContent = list.length + ' listing' + (list.length !== 1 ? 's' : '');
+  if (!list.length) {
+    grid.innerHTML = `<div class="empty" style="grid-column:1/-1"><div class="empty-icon">📚</div><h3>No books found</h3><p>Try different search terms or filters.</p></div>`;
+    return;
+  }
+  grid.innerHTML = list.map(b => `
+    <div class="book-card" onclick="openModal(${b.id})">
+      ${b.image
+        ? `<img src="${b.image}" alt="${b.title}" style="width:100%;height:190px;object-fit:cover;"/>`
+        : `<div class="book-img-placeholder">${b.emoji}</div>`}
+      <div class="book-body">
+        <div class="book-title">${b.title}</div>
+        <div class="book-author">${b.author}</div>
+        <div class="book-meta">
+          <div class="book-price">₹${b.price}</div>
+          <div class="condition-badge ${condClass(b.cond)}">${b.cond}</div>
+        </div>
+        <div class="book-dept">${b.dept}</div>
+        <div class="book-seller">👤 ${b.seller}</div>
+      </div>
+    </div>
+  `).join('');
+}
+
+function filterBooks() {
+  const q = document.getElementById('search-input').value.toLowerCase();
+  const dept = document.getElementById('filter-dept').value;
+  const cond = document.getElementById('filter-cond').value;
+  const filtered = window.books.filter(b => {
+    const matchQ = !q || b.title.toLowerCase().includes(q) || b.author.toLowerCase().includes(q) || b.dept.toLowerCase().includes(q);
+    const matchD = !dept || b.dept === dept;
+    const matchC = !cond || b.cond === cond;
+    return matchQ && matchD && matchC;
+  });
+  renderCards(filtered);
+}
+
+function openModal(id) {
+  const b = window.books.find(x => x.id === id);
+  if (!b) return;
+  window.activeModalBook = b;
+  document.getElementById('modal-img-wrap').innerHTML = b.image
+    ? `<img src="${b.image}" alt="${b.title}" style="width:100%;height:240px;object-fit:cover;border-radius:10px;margin-bottom:1.25rem;"/>`
+    : `<div class="modal-book-img-placeholder">${b.emoji}</div>`;
+  document.getElementById('modal-dept').textContent = b.dept;
+  document.getElementById('modal-title').textContent = b.title;
+  document.getElementById('modal-author').textContent = 'by ' + b.author;
+  document.getElementById('modal-price').textContent = '₹' + b.price;
+  const cb = document.getElementById('modal-cond');
+  cb.textContent = b.cond; cb.className = 'condition-badge ' + condClass(b.cond);
+  document.getElementById('modal-desc').textContent = b.desc;
+  document.getElementById('modal-seller').textContent = b.seller;
+  document.getElementById('modal-avatar').textContent = b.seller.charAt(0);
+  // Wire chat button to real Firebase chat
+  const chatBtn = document.getElementById('modal-chat-btn');
+  if (chatBtn) {
+    chatBtn.onclick = () => {
+      if (!b.sellerUid) { showToast("Can't chat with this seller."); return; }
+      window.openChatWithSeller(b.sellerUid, b.seller, b.title, b.emoji);
+    };
+  }
+  document.getElementById('book-modal').classList.add('open');
+}
+
+function closeModal() { document.getElementById('book-modal').classList.remove('open'); }
+function openChat() { /* replaced by Firebase chat */ }
+
+function sendMsg() { /* replaced by Firebase chat */ }
+function chatEnter(e) { /* replaced by Firebase chat */ }
+
+// POST
+function handleFileUpload(e) {
+  const file = e.target.files[0];
+  if (!file) return;
+  // Resize and convert to base64
+  const reader = new FileReader();
+  reader.onload = function(ev) {
+    const img = new Image();
+    img.onload = function() {
+      const canvas = document.createElement('canvas');
+      const MAX = 600;
+      let w = img.width, h = img.height;
+      if (w > h) { if (w > MAX) { h = h * MAX / w; w = MAX; } }
+      else        { if (h > MAX) { w = w * MAX / h; h = MAX; } }
+      canvas.width = w; canvas.height = h;
+      canvas.getContext('2d').drawImage(img, 0, 0, w, h);
+      window._uploadedBookImage = canvas.toDataURL('image/jpeg', 0.75);
+      document.getElementById('upload-label').textContent = '✅ ' + file.name + ' ready to upload';
+      // Show preview
+      document.getElementById('upload-preview').style.display = 'block';
+      document.getElementById('upload-preview').src = window._uploadedBookImage;
+    };
+    img.src = ev.target.result;
+  };
+  reader.readAsDataURL(file);
+}
+
+function submitBook() { /* handled by Firebase module */ }
+
+// ---- PAGES ----
+function showPage(name) {
+  document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
+  document.getElementById('page-' + name).classList.add('active');
+  if (name === 'browse') filterBooks();
+  if (name === 'cart') renderCart();
+  if (name === 'orders') renderOrders();
+  if (name === 'messages' && window.currentUser) {
+    // Mark all as read
+    localStorage.setItem('bs_msgs_viewed_' + window.currentUser.uid, Date.now());
+    const badge = document.getElementById('msg-badge');
+    if (badge) badge.classList.remove('visible');
+  }
+  window.scrollTo(0, 0);
+}
+
+function sendChatMessage() { if (window.sendChatMessage) window.sendChatMessage(); }
+
+function handleLogoClick() {
+  if (window.currentUser) showPage('home');
+  else showPage('login');
+}
+
+// ---- INIT ----
+// Firebase handles auth + book loading — show login, render empty grid until Firebase responds
+renderNav();
+renderCards([]);
+showPage('login');
+</script>
+</body>
+</html>
